@@ -51,11 +51,16 @@ export function deriveSubScores(f: FeatureLike): SubScores {
   const cutRegularity = f.visual?.asiCV != null ? 1 - clamp01(f.visual.asiCV) : undefined;
   // TTS and template narration pause on a metronome (plan §7.1).
   const pauseRegularity = pauseCv(f.audio) != null ? 1 - clamp01(pauseCv(f.audio)!) : undefined;
+  // Relentless delivery: a window that is almost entirely voice leaves no room
+  // to breathe. voicedRatio === nSpeechSeconds / windowSeconds, so a 400 wpm
+  // story read over a static image still registers as pacing pressure.
+  const speechDensity = f.audio?.voicedRatio;
 
   const hatt = blend([
     [cuts, 0.6],
     [cutRegularity, 0.25],
     [pauseRegularity, 0.15],
+    [speechDensity, 0.2],
   ]);
   if (hatt != null) out.Hatt = hatt;
 

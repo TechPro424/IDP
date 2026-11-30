@@ -1,0 +1,8 @@
+{
+  "tauS": 0.6,
+  "tauH": 0.6,
+  "grayBand": 0,
+  "source": "default_prior",
+  "modelVersion": "prior-v0",
+  "nVal": 0
+}

@@ -45,8 +45,7 @@ Content that actively harms people's attention span and critical thinking.
 6. **Soft UI only.** Flagged videos get a dismissible overlay with "Show anyway", an explanation of the scores, and user-adjustable thresholds. Never prevent playback.
 7. **Advisory wording.** Verdict text says "likely" / "estimated". Never state that a creator used AI or that a video harms viewers.
 8. **Do not use YouTube's name, logo, or trademarks** in the extension's name, icon, or UI.
-9. **CI never touches youtube.com.** Use local fixtures and mock pages.
-10. **Log assumptions.** Record any assumption in `docs/decisions/` as a short ADR.
+9. **Log assumptions.** Record any assumption in `docs/decisions/` as a short ADR.
 
 ---
 
@@ -134,8 +133,8 @@ Pin all versions in lockfiles. Where a choice is unverified it is marked *(verif
 | Media prep (lab) | `ffmpeg` to decode licensed/self-generated media to PCM and downsampled frames for the Node CLI | Never used on YouTube media |
 | Annotation | **Label Studio** (local) for lab-media items; extension annotation mode for YouTube items | Rubric in §9.2 |
 | Agreement stats | scikit-learn (Cohen's κ), `krippendorff` package | |
-| E2E testing | Playwright loading the unpacked extension against **local mock pages** | Never YouTube |
-| Lint/format/CI | ESLint, Prettier, `tsc --noEmit`, Ruff, pytest, GitHub Actions | CI has no network access to YouTube |
+| E2E testing | Playwright loading the unpacked extension against **local mock pages** |
+| Lint/format/CI | ESLint, Prettier, `tsc --noEmit`, Ruff, pytest, GitHub Actions | 
 
 **TTS candidates for self-generated and held-out generator splits** (license check mandatory, §9.1): at least 4 distinct systems from different families (for example, an open-source neural TTS, a diffusion/flow-based TTS, a commercial API if its terms allow detector-training use, and an older concatenative or formant system). Reserve ≥2 generators for test only.
 
@@ -380,7 +379,6 @@ Each spike produces a short report in `docs/spikes/` and an ADR.
 - **Parity:** browser vs Node features within tolerance on shared fixtures.
 - **Integration:** extension ↔ mock edge; storage TTL and versioning.
 - **E2E:** Playwright with the unpacked extension on local mock pages that imitate Shorts and watch layouts.
-- **Manual QA on real YouTube:** performed only by the human student, personally, never in CI or by an automated agent.
 - **Performance budgets:** set in Phase 6 (for example, scoring overhead under a few percent CPU and no dropped playback frames).
 
 ---

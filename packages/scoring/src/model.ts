@@ -15,8 +15,12 @@ export const DEFAULT_MODEL: FusionModel = {
   intercept: -0.5,
 };
 
-/** Cache key: changes whenever the coefficients change. */
-export const ML_MODEL_VERSION = `model-${DEFAULT_MODEL.intercept}:${DEFAULT_MODEL.coefficients.S}:${DEFAULT_MODEL.coefficients.H}:${DEFAULT_MODEL.coefficients.SH}`;
+// Bump when the coefficients OR the decision rules change, so cached verdicts
+// from the previous logic are not served. d1 -> symmetric gray band, d2 -> band below tau only.
+const DECISION_VERSION = 'd7';
+
+/** Cache key: changes whenever the coefficients or decision rules change. */
+export const ML_MODEL_VERSION = `model-${DEFAULT_MODEL.intercept}:${DEFAULT_MODEL.coefficients.S}:${DEFAULT_MODEL.coefficients.H}:${DEFAULT_MODEL.coefficients.SH}:${DECISION_VERSION}`;
 
 export function applyModel(model: FusionModel, S: number, H: number): number {
   const z = model.intercept + model.coefficients.S * S + model.coefficients.H * H + model.coefficients.SH * S * H;

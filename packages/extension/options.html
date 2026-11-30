@@ -21,7 +21,7 @@
 
   <fieldset>
     <legend>Consent</legend>
-    <p>Slop Filter analyses video locally on your device. When an edge origin is set below, only a 5-character hash prefix is sent — never the URL or the video id.</p>
+    <p>Slop Filter analyses video locally on your device. Nothing is uploaded — there is no network client in the extension.</p>
     <label><input type="checkbox" id="consent" aria-label="I understand and consent" /> I understand and consent to local analysis</label>
     <label><input type="checkbox" id="enabled" aria-label="Enable the filter" /> Enable the filter</label>
   </fieldset>
@@ -35,23 +35,8 @@
       <select id="missingModalityPolicy" aria-label="Missing modality policy">
         <option value="suspend">suspend (review)</option>
         <option value="treat_safe">treat_safe (allow)</option>
-        <option value="treat_risky">treat_risky (review)</option>
       </select>
     </label>
-  </fieldset>
-
-  <fieldset>
-    <legend>Edge corroboration (optional)</legend>
-    <label>Edge origin:
-      <input type="url" id="edgeOrigin" placeholder="https://slop-edge.example.workers.dev" aria-label="Edge origin" />
-      <p class="hint">Leave empty for fully offline operation. Saving an origin asks for host permission.</p>
-    </label>
-  </fieldset>
-
-  <fieldset>
-    <legend>Lists (host suffixes, comma-separated)</legend>
-    <label>Allowlist:<textarea id="allowlist" aria-label="Allowlist hosts"></textarea></label>
-    <label>Denylist:<textarea id="denylist" aria-label="Denylist hosts"></textarea></label>
   </fieldset>
 
   <fieldset>

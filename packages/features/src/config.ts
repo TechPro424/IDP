@@ -42,9 +42,11 @@ export const config: FeatureConfig = {
   audio: {
     frameSize: 2048,
     hopSize: 512,
-    rmsThreshold: 0.05,
+    rmsThreshold: 0.02,
     minPauseMs: 200,
-    minSpeechSeconds: 5,
+    // 3s not 5s: an energy VAD counts only voiced frames, and real narration
+    // spends ~45% of an 8s window in pauses/music beds, so 5s never fits.
+    minSpeechSeconds: 3,
     labSampleRate: 48000,
   },
   visual: {

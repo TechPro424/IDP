@@ -2,37 +2,26 @@
 // they can be unit-tested in Node — the content script itself is a classic
 // script with no exports and needs a browser to run.
 
-export type Phase = 'IDLE' | 'OBSERVED' | 'CACHE_CHECK' | 'BLOOM' | 'SCORING' | 'VERDICT' | 'UI';
+export type Phase = 'IDLE' | 'OBSERVED' | 'SCORING' | 'VERDICT' | 'UI';
 
-/** Plan order: IDLE → OBSERVED → CACHE_CHECK → [BLOOM → EDGE_CONFIRM] → SCORING → VERDICT → UI. */
+/** Order: IDLE → OBSERVED → SCORING → VERDICT → UI. */
 export type AnalyseEvent =
   | 'video-observed'
-  | 'cache-check'
-  | 'bloom-check'
   | 'scoring-start'
   | 'scoring-done'
   | 'ui-shown'
   | 'dismissed';
-
-export interface PhaseContext {
-  /** No edge origin → the BLOOM/EDGE_CONFIRM leg is skipped entirely. */
-  edgeConfigured: boolean;
-}
 
 /**
  * Advance the analysis phase. The event ordering is the plan's; an event that
  * would move backwards is ignored, which is what keeps a second navigation from
  * clobbering an in-flight analysis.
  */
-export function nextPhase(current: Phase, event: AnalyseEvent, ctx: PhaseContext = { edgeConfigured: false }): Phase {
+export function nextPhase(current: Phase, event: AnalyseEvent): Phase {
   switch (event) {
     case 'video-observed':
       // A new video arriving mid-analysis must not be swallowed.
       return current === 'SCORING' ? 'SCORING' : 'OBSERVED';
-    case 'cache-check':
-      return current === 'SCORING' || current === 'VERDICT' || current === 'UI' ? current : 'CACHE_CHECK';
-    case 'bloom-check':
-      return ctx.edgeConfigured ? 'BLOOM' : current;
     case 'scoring-start':
       return 'SCORING';
     case 'scoring-done':
@@ -75,27 +64,3 @@ export function pickActiveVideo(videos: VideoLike[]): number {
 
 // ---- retroactive verdicts -----------------------------------------------------
 
-export interface StoredVerdict {
-  verdict: string;
-  srs: number | undefined;
-  reasons: { label: string; value: string }[];
-}
-
-/**
- * Verdicts seen in this page session, so returning to an already-scored video
- * (swiping back in the Shorts feed) re-shows the advisory immediately instead of
- * re-running a 6 s analysis (plan §7.2, "applied retroactively").
- */
-const seen = new Map<string, StoredVerdict>();
-
-export function rememberVerdict(videoId: string, v: StoredVerdict): void {
-  seen.set(videoId, v);
-}
-
-export function recallVerdict(videoId: string): StoredVerdict | null {
-  return seen.get(videoId) ?? null;
-}
-
-export function forgetVerdicts(): void {
-  seen.clear();
-}

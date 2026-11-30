@@ -42,9 +42,17 @@ function tone(freq: number, seconds: number, sampleRate: number, amplitude = 0.5
   if (lfPitch === undefined || Math.abs(lfPitch - 200) > 50) throw new Error(`Low freq pitch off: ${lfPitch}`);
   console.log('Low-frequency tone test passed.');
 
-  // Noise → no stable pitch.
+  // Noise → no stable pitch. Seeded: Math.random() made this assertion flaky,
+  // because YIN threshold 0.1 occasionally dips under it on a random sample.
+  let seed = 1;
+  const rand = () => {
+    seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
   const noiseData = new Float32Array(sampleRate * 5);
-  for (let i = 0; i < noiseData.length; i++) noiseData[i] = Math.random() * 2 - 1;
+  for (let i = 0; i < noiseData.length; i++) noiseData[i] = rand() * 2 - 1;
   const noise = await extractFeatures({ data: noiseData, sampleRate });
   const noisePitch = noise.audio?.avgPitch;
   if (noisePitch !== undefined && !isNaN(noisePitch)) throw new Error('Noise pitch should be NaN or undefined');

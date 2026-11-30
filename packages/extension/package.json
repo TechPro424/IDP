@@ -13,7 +13,6 @@
     "build:firefox": "node scripts/build-firefox.mjs"
   },
   "dependencies": {
-    "slop-filter-bloom": "workspace:*",
     "slop-filter-features": "workspace:*",
     "slop-filter-scoring": "workspace:*"
   },

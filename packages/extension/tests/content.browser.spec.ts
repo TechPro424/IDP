@@ -30,15 +30,12 @@ function chromeStub(options: StubOptions): string {
   const store = {
     enabled: options.enabled ?? true,
     consent: true,
-    edgeOrigin: '',
     tauS: 0.6,
     tauH: 0.6,
     grayBand: 0.1,
     missingModalityPolicy: 'suspend',
     annotation: false,
     annotationConsent: false,
-    allowlist: [] as string[],
-    denylist: [] as string[],
     reduceMotion: false,
   };
   const verdict = options.verdict ?? 'REVIEW';
@@ -78,7 +75,6 @@ function chromeStub(options: StubOptions): string {
         onMessage: { addListener: () => {} },
       },
       storage: { local, sync: local, onChanged: { addListener: (fn) => listeners.push(fn) } },
-      permissions: { request: async () => true, contains: async () => true },
     };
   })();`;
 }

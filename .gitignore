@@ -155,3 +155,6 @@ dist_*.zip
 .playwright/
 packages/features/.parity/
 test-results/
+
+# wrangler local dev state (KV/bloom cache)
+.wrangler/

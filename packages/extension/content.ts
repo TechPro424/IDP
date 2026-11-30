@@ -1,24 +1,18 @@
 // Content script: detect the video, sample audio/frames/captions locally,
 // score locally (via the background), and show an advisory overlay.
-// Never leaves the page except a 5-char prefix when an edge origin is set.
 import { extractAudioFeatures } from '../features/src/audio.js';
 import { VisualAnalyzer } from '../features/src/visual.js';
 import { extractTextFeatures } from '../features/src/text.js';
 import type { FeatureResult } from '../features/src/index.js';
 import { videoIdOf } from '../features/src/hash.js';
-import {
-  nextPhase,
-  pickActiveVideo,
-  recallVerdict,
-  rememberVerdict,
-  type Phase,
-} from './state.js';
+import { nextPhase, pickActiveVideo, type Phase } from './state.js';
 import { loadSettings, saveSettings, type Settings } from './settings.js';
+import type { VerdictReply } from './background.js';
 
 declare const chrome: any;
 
 const OVERLAY_ID = 'slop-filter-overlay';
-const ANALYSIS_MS = 6000;
+const ANALYSIS_MS = 8000;
 const FRAME_RATE = 6;
 /** Below this, the text is a title with nothing behind it — treat as missing. */
 const MIN_TEXT_CHARS = 200;
@@ -36,10 +30,10 @@ let wasEnabled = false;
  * Phase transitions go through the reducer in state.ts so the plan's ordering
  * (IDLE → OBSERVED → … → VERDICT → UI) is enforced in one place. The CACHE_CHECK
  * and BLOOM legs live inside the background worker, which consults the local
- * verdict cache and then the edge before deciding.
+ * verdict cache before deciding. No network calls of any kind.
  */
 function apply(event: Parameters<typeof nextPhase>[1]): void {
-  phase = nextPhase(phase, event, { edgeConfigured: !!settings?.edgeOrigin });
+  phase = nextPhase(phase, event);
 }
 
 function send(message: any): Promise<any> {
@@ -174,7 +168,9 @@ function showOverlay(verdict: string, srs: number | undefined, reasons: { label:
   (root.querySelector('#sub') as HTMLElement).textContent =
     srs === undefined
       ? 'Advisory only — not enough signal to be confident. Your call.'
-      : `Advisory only (confidence ${Math.round(srs * 100)}%). Not a takedown — your call.`;
+      : verdict === 'BLOCK'
+        ? `Confidence ${Math.round(srs * 100)}%. Playback is never interrupted — Show anyway.`
+        : `Advisory only (confidence ${Math.round(srs * 100)}%). Not a takedown — your call.`;
   const list = root.querySelector('#reasons') as HTMLElement;
   list.innerHTML = '';
   for (const r of reasons) {
@@ -323,8 +319,17 @@ async function sampleFrames(video: HTMLVideoElement): Promise<ImageData[]> {
   // unbounded rate, which inflates cutsPerMinute.
   while (performance.now() - start < ANALYSIS_MS && !adPlaying) {
     if (video.readyState >= 2) {
-      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-      frames.push(ctx.getImageData(0, 0, canvas.width, canvas.height));
+      try {
+        ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+        frames.push(ctx.getImageData(0, 0, canvas.width, canvas.height));
+      } catch (err) {
+        // A cross-origin <video> taints the canvas and getImageData throws
+        // SecurityError. Visual features are then unavailable, but audio/text can
+        // still produce a verdict — so keep what we have instead of failing the
+        // whole analysis.
+        console.warn('[slop-filter] frame sampling unavailable; scoring without visual features', err);
+        break;
+      }
     }
     await new Promise((r) => setTimeout(r, FRAME_MS));
   }
@@ -345,6 +350,9 @@ function pageTitle(): string {
   return (el?.innerText ?? document.title.replace(/\s*-\s*YouTube\s*$/, '')).replace(/\s+/g, ' ').trim();
 }
 
+/** Videos already scored this session, so a pause/resume does not re-capture. */
+const analyzed = new Set<string>();
+
 async function analyzeNow(): Promise<void> {
   if (analyzing || !currentVideoId) return;
   if (adPlaying) return;
@@ -353,8 +361,9 @@ async function analyzeNow(): Promise<void> {
   try {
     const video = activeVideo();
     if (!video) return;
+    analyzed.add(analysisId);
     // Videos can be 6 s away from the id we started on; scoring B's features
-    // under C's id would show (and cache) the wrong verdict.
+    // under C's id would show the wrong verdict.
     analysisId = currentVideoId;
     apply('scoring-start');
     const captionText = [pageTitle(), collectCaptions()].filter(Boolean).join('\n');    // Audio and frames are independent 6 s windows; run them concurrently.
@@ -363,6 +372,16 @@ async function analyzeNow(): Promise<void> {
     let features: FeatureResult = {};
     if (audio.ok) {
       features.audio = await extractAudioFeatures({ data: audio.samples, sampleRate: audio.sampleRate });
+      // Failure surface (plan §11): an all-zero peak means the media element is
+      // cross-origin tainted, which looks identical to "no speech" downstream.
+      let peak = 0;
+      for (let i = 0; i < audio.samples.length; i += 32) peak = Math.max(peak, Math.abs(audio.samples[i]));
+      console.info(
+        `[slop-filter] audio peak ${peak.toFixed(4)} · speech ${(features.audio.nSpeechSeconds ?? 0).toFixed(2)}s` +
+          ` · dyn ${(features.audio.loudnessRangeDb ?? 0).toFixed(1)}dB` +
+          ` (voiced ${(features.audio.voicedLoudnessRangeDb ?? 0).toFixed(1)}dB)` +
+          ` · ${audio.samples.length} samples @ ${audio.sampleRate}Hz`,
+      );
     }
     if (frames.length) {
       const analyzer = new VisualAnalyzer(FRAME_RATE);
@@ -375,25 +394,33 @@ async function analyzeNow(): Promise<void> {
 
     if (analysisId !== currentVideoId) return;
 
+    // Why a proxy fired: Hsub=1 with no text means the static-frame term alone
+    // carried it, which is what a fixed-camera human video looks like too.
+    console.info(
+      `[slop-filter] inputs text ${captionText.length}ch` +
+        ` · static ${(features.visual?.staticFrameRatio ?? NaN).toFixed(2)}` +
+        ` · cuts ${(features.visual?.cutsPerMinute ?? NaN).toFixed(1)}/min` +
+        ` · entropy ${(features.text?.tokenEntropy ?? NaN).toFixed(2)}`,
+    );
+
     if (!features.audio && !features.visual && !features.text) {
       showNotice(audio.ok ? 'There was not enough signal to analyze this video.' : audio.reason);
       return;
     }
 
-    const reply = await send({ type: 'scoreVideo', videoId: analysisId, url: location.href, features });
+    const reply: VerdictReply | undefined = await send({ type: 'scoreVideo', videoId: analysisId, url: location.href, features });
     if (!reply) {
       showNotice('The analyzer did not respond. Reload the page and try again.');
       console.warn('[slop-filter] no verdict; see the extension service worker console');
       return;
     }
     apply('scoring-done');
-    rememberVerdict(analysisId, {
-      verdict: reply.verdict,
-      srs: reply.SRS,
-      reasons: reply.reasons ?? [],
-    });
+    console.info(
+      `[slop-filter] verdict ${reply.verdict} srs=${reply.srs ?? 'n/a'} S=${reply.subScores?.S ?? 'n/a'} ` +
+        `Hatt=${reply.subScores?.Hatt ?? 'n/a'} Hsub=${reply.subScores?.Hsub ?? 'n/a'}`,
+    );
     if (reply.verdict === 'BLOCK' || reply.verdict === 'REVIEW') {
-      showOverlay(reply.verdict, reply.SRS, reply.reasons ?? []);
+      showOverlay(reply.verdict, reply.srs, reply.reasons ?? []);
     } else {
       apply('dismissed');
     }
@@ -444,14 +471,22 @@ function onNavigate(): void {
   dismiss();
   observeAds();
   if (!settings.enabled) return;
-  // Returning to a video already scored in this session (Short swipe-back) shows
-  // the advisory again immediately instead of re-running the analysis.
-  const stored = recallVerdict(id);
-  if (stored && stored.verdict !== 'ALLOW') {
-    showOverlay(stored.verdict, stored.srs, stored.reasons);
-    return;
-  }
-  setTimeout(() => void analyzeNow(), 1500);
+  // Analysis starts on the video's first `playing` event, not on a timer: the
+  // element is still the previous video at navigation time, and a paused/blocked
+  // video would capture silence. onPlaying() finishes the job.
+}
+
+function isPlaying(video: HTMLVideoElement | null): video is HTMLVideoElement {
+  return !!video && !video.paused && !video.ended && video.readyState >= 2;
+}
+
+function onPlaying(): void {
+  if (!settings.enabled || !settings.consent) return;
+  const id = videoIdOf(location.href);
+  if (!id) return;
+  if (id !== currentVideoId) onNavigate();
+  if (!currentVideoId || analyzed.has(currentVideoId)) return;
+  void analyzeNow();
 }
 
 let started = false;
@@ -461,6 +496,8 @@ function init(): void {
   if (location.hostname !== 'www.youtube.com') return;
   started = true;
   document.addEventListener('yt-navigate-finish', onNavigate, { passive: true });
+  // Media events do not bubble, so listen in the capture phase.
+  document.addEventListener('playing', onPlaying, true);
   chrome.runtime.onMessage.addListener((message: any) => {
     if (message?.type === 'analyzeNow') void analyzeNow();
     if (message?.type === 'dismiss') dismiss();
@@ -470,6 +507,9 @@ function init(): void {
     if (id && id !== currentVideoId) onNavigate();
   }, 2000);
   onNavigate();
+  // An autoplaying page can reach `playing` before this script runs, leaving no
+  // further event to wait for.
+  if (isPlaying(activeVideo())) onPlaying();
 }
 
 loadSettings().then((s) => {

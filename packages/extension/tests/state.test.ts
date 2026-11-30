@@ -1,6 +1,6 @@
 // Unit tests for the content script's state machine (plan §7.2, §11).
 // The content script itself needs a browser; these pieces are pure.
-import { nextPhase, pickActiveVideo, rememberVerdict, recallVerdict, forgetVerdicts, type Phase } from '../state.js';
+import { nextPhase, pickActiveVideo, type Phase } from '../state.js';
 
 let failures = 0;
 function check(name: string, fn: () => void): void {
@@ -19,40 +19,26 @@ const eq = (actual: unknown, expected: unknown) => {
 };
 
 check('phase order follows the plan', () => {
-  const ctx = { edgeConfigured: true };
   let p: Phase = 'IDLE';
-  p = nextPhase(p, 'video-observed', ctx);
+  p = nextPhase(p, 'video-observed');
   eq(p, 'OBSERVED');
-  p = nextPhase(p, 'cache-check', ctx);
-  eq(p, 'CACHE_CHECK');
-  p = nextPhase(p, 'bloom-check', ctx);
-  eq(p, 'BLOOM');
-  p = nextPhase(p, 'scoring-start', ctx);
+  p = nextPhase(p, 'scoring-start');
   eq(p, 'SCORING');
-  p = nextPhase(p, 'scoring-done', ctx);
+  p = nextPhase(p, 'scoring-done');
   eq(p, 'VERDICT');
-  p = nextPhase(p, 'ui-shown', ctx);
+  p = nextPhase(p, 'ui-shown');
   eq(p, 'UI');
-  p = nextPhase(p, 'dismissed', ctx);
-  eq(p, 'OBSERVED');
-});
-
-check('no edge configured skips the BLOOM leg', () => {
-  const ctx = { edgeConfigured: false };
-  const p = nextPhase(nextPhase('IDLE', 'video-observed', ctx), 'bloom-check', ctx);
+  p = nextPhase(p, 'dismissed');
   eq(p, 'OBSERVED');
 });
 
 check('an event that would move backwards is ignored', () => {
-  const ctx = { edgeConfigured: true };
-  eq(nextPhase('SCORING', 'cache-check', ctx), 'SCORING');
-  eq(nextPhase('SCORING', 'video-observed', ctx), 'SCORING');
-  eq(nextPhase('UI', 'cache-check', ctx), 'UI');
+  eq(nextPhase('SCORING', 'video-observed'), 'SCORING');
 });
 
 check('a fresh video id leaves SCORING alone', () => {
-  eq(nextPhase('SCORING', 'video-observed', { edgeConfigured: false }), 'SCORING');
-  eq(nextPhase('UI', 'video-observed', { edgeConfigured: false }), 'OBSERVED');
+  eq(nextPhase('SCORING', 'video-observed'), 'SCORING');
+  eq(nextPhase('UI', 'video-observed'), 'OBSERVED');
 });
 
 check('pickActiveVideo prefers the playing element over a larger loaded one', () => {
@@ -77,15 +63,6 @@ check('pickActiveVideo falls back to the largest loaded element', () => {
     { readyState: 4, paused: true, ended: true, currentTime: 90, width: 1280, height: 720 },
   ]);
   eq(idx, 1);
-});
-
-check('a verdict is recalled for a video seen earlier in the session', () => {
-  forgetVerdicts();
-  rememberVerdict('abc', { verdict: 'REVIEW', srs: 0.7, reasons: [{ label: 'x', value: 'y' }] });
-  eq(recallVerdict('abc')?.verdict, 'REVIEW');
-  eq(recallVerdict('other'), null);
-  forgetVerdicts();
-  eq(recallVerdict('abc'), null);
 });
 
 if (failures) {

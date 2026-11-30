@@ -7,9 +7,9 @@
     "packages/*"
   ],
   "scripts": {
-    "build": "pnpm -F slop-filter-extension build && pnpm -F slop-filter-edge build",
+    "build": "pnpm -F slop-filter-extension build",
     "lint": "tsc --noEmit",
-    "test": "node --loader ts-node/esm packages/features/tests/test.ts && node --loader ts-node/esm packages/features/tests/text.test.ts && node --loader ts-node/esm packages/features/tests/visual.test.ts && node --loader ts-node/esm packages/features/tests/ffmpeg-cuts.test.ts && node --loader ts-node/esm packages/features/tests/hash.test.ts && node --loader ts-node/esm packages/features/tests/wav.test.ts && node --loader ts-node/esm packages/features/tests/config.test.ts && node --loader ts-node/esm packages/extension/tests/state.test.ts && node --loader ts-node/esm packages/features/tests/integration.test.ts && node --loader ts-node/esm packages/features/tests/parity.test.ts && node --loader ts-node/esm packages/scoring/tests/scoring.test.ts && node --loader ts-node/esm packages/edge/tests/bloom.test.ts && node --loader ts-node/esm packages/edge/tests/handler.test.ts && node --loader ts-node/esm packages/edge/tests/kv.test.ts && node --loader ts-node/esm packages/edge/tests/flow.test.ts",
+    "test": "node --loader ts-node/esm packages/features/tests/test.ts && node --loader ts-node/esm packages/features/tests/text.test.ts && node --loader ts-node/esm packages/features/tests/visual.test.ts && node --loader ts-node/esm packages/features/tests/ffmpeg-cuts.test.ts && node --loader ts-node/esm packages/features/tests/hash.test.ts && node --loader ts-node/esm packages/features/tests/wav.test.ts && node --loader ts-node/esm packages/features/tests/config.test.ts && node --loader ts-node/esm packages/extension/tests/state.test.ts && node --loader ts-node/esm packages/features/tests/integration.test.ts && node --loader ts-node/esm packages/features/tests/parity.test.ts && node --loader ts-node/esm packages/scoring/tests/scoring.test.ts && node --loader ts-node/esm packages/scoring/tests/thresholds.test.ts",
     "pretest:e2e": "pnpm -F slop-filter-extension build",
     "test:e2e": "playwright test",
     "package:chrome": "pnpm -C packages/extension run package:chrome",
@@ -29,7 +29,6 @@
     "@types/chrome": "^0.3.7",
     "@types/node": "^20.0.0",
     "fft-js": "^0.0.12",
-    "hono": "^4.0.0",
     "meyda": "^3.1.1",
     "playwright": "^1.47.0",
     "pnpm": "^9.0.0",

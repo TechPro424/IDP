@@ -172,6 +172,8 @@ export interface AudioFeatures {
   pauseMeanSec?: number;
   pauseVarianceSec?: number;
   loudnessRangeDb?: number;
+  /** Loudness range across VOICED frames only; pauses excluded. Drives S. */
+  voicedLoudnessRangeDb?: number;
   speechRatio?: number;
   nSpeechSeconds?: number;
   musicSuspected?: boolean;
@@ -191,6 +193,45 @@ export interface AudioInput {
 /** Frames between yields to the event loop. ~16 x 1.2 ms keeps each task
  *  under the 50 ms jank budget in docs/manual-smoke.md §8. */
 const YIELD_EVERY = 16;
+
+const clamp01 = (v: number) => (v < 0 ? 0 : v > 1 ? 1 : v);
+
+/**
+ * Heuristic S (plan §7.1 sanctions a baseline before a calibrated model).
+ * Synthetic narration flattens prosody: little pitch movement, almost no jitter,
+ * and no breath/variation pauses. Human narration has all three. `voicedRatio`
+ * still gates the score so music or silence cannot read as synthetic speech.
+ *
+ * ponytail: hand-tuned weights — no labelled data behind them. Replace with the
+ * trained model (packages/scripts/train-model.py) before making any real claim.
+ */
+export function estimateSyntheticNarration(input: {
+  voicedRatio: number;
+  pitches: number[];
+  jitter: number;
+  pauses: number[];
+  voicedLoudnessRangeDb: number;
+}): number {
+  const { voicedRatio, pitches, jitter, pauses, voicedLoudnessRangeDb } = input;
+  const speechPresence = clamp01(voicedRatio / 0.6);
+  // Relative pitch spread, so the score does not depend on the speaker's register.
+  const avgPitch = pitches.length ? mean(pitches) : 0;
+  const relPitchMad = avgPitch > 0 ? mad(pitches) / avgPitch : NaN;
+  const pitchFlat = isNaN(relPitchMad) ? 0.5 : 1 - clamp01(relPitchMad / 0.06);
+  const jitterFlat = isNaN(jitter) ? 0.5 : 1 - clamp01(jitter / 0.02);
+  // No pauses at all is itself synthetic-leaning (no breaths); varied pauses are human.
+  const pauseFlat = pauses.length === 0 ? 1 : 1 - clamp01(Math.sqrt(variance(pauses)) / Math.max(mean(pauses), 0.2));
+  // Dynamically flat delivery (one vocoder pass, no breath shaping) spans ~4-8 dB
+  // while a human reading with emphasis spans ~10-15 dB, both measured over voiced
+  // frames only: including pauses inflates a flat read to 22 dB because p5 lands
+  // in a pause.
+  const monotone = 1 - clamp01(voicedLoudnessRangeDb / 12);
+  // pause and monotone outweigh pitch/jitter, which both saturate on fast speech
+  // (a 400 wpm read has large frame-to-frame pitch deltas whoever voices it).
+  return clamp01(
+    0.4 * speechPresence + 0.2 * pauseFlat + 0.2 * monotone + 0.1 * pitchFlat + 0.1 * jitterFlat,
+  );
+}
 
 /**
  * Frame the signal and compute the full plan feature set.
@@ -274,13 +315,17 @@ export async function extractAudioFeatures(input: AudioInput): Promise<AudioFeat
 
   const rmsDb = rmsValues.map((r) => 20 * Math.log10(Math.max(r, 1e-6)));
   const loudnessRangeDb = rmsDb.length ? percentile(rmsDb, 95) - percentile(rmsDb, 5) : 0;
+  const voicedDb = rmsDb.filter((_, i) => voicedFlags[i]);
+  const voicedLoudnessRangeDb = voicedDb.length >= 10 ? percentile(voicedDb, 95) - percentile(voicedDb, 5) : 0;
 
   const avgFlatness = mean(flatness);
   // ponytail: music heuristic — little speech but real signal energy.
   const musicSuspected = voicedRatio < 0.3 && mean(rmsValues) > rmsThreshold;
 
+  const jitter = computeJitter(pitches);
+
   return {
-    syntheticLikelihood: Math.min(1, Math.max(0, voicedRatio * 2)),
+    syntheticLikelihood: estimateSyntheticNarration({ voicedRatio, pitches, jitter, pauses, voicedLoudnessRangeDb }),
     missing,
     avgFlatness: isNaN(avgFlatness) ? 0 : avgFlatness,
     flatnessVariance: variance(flatness),
@@ -290,11 +335,12 @@ export async function extractAudioFeatures(input: AudioInput): Promise<AudioFeat
     pitchVariance: variance(pitches),
     pitchMad: pitches.length ? mad(pitches) : NaN,
     voicedRatio,
-    jitter: computeJitter(pitches),
+    jitter,
     pauseCount: pauses.length,
     pauseMeanSec: pauses.length ? mean(pauses) : 0,
     pauseVarianceSec: variance(pauses),
     loudnessRangeDb,
+    voicedLoudnessRangeDb,
     speechRatio: voicedRatio,
     nSpeechSeconds,
     musicSuspected,

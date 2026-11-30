@@ -1,5 +1,5 @@
 {
-  "audio.syntheticLikelihood": 1,
+  "audio.syntheticLikelihood": 0.9921911893524058,
   "audio.avgFlatness": 0.5482563098565063,
   "audio.flatnessVariance": 0.00005177588380164925,
   "audio.avgCentroid": 7699.291994498418,
@@ -13,6 +13,7 @@
   "audio.pauseMeanSec": 0,
   "audio.pauseVarianceSec": 0,
   "audio.loudnessRangeDb": 0.12425676626069482,
+  "audio.voicedLoudnessRangeDb": 0.12425676626069482,
   "audio.speechRatio": 1,
   "audio.nSpeechSeconds": 4.96,
   "visual.shotCount": 0,

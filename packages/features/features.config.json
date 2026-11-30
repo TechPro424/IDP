@@ -2,9 +2,9 @@
   "audio": {
     "frameSize": 2048,
     "hopSize": 512,
-    "rmsThreshold": 0.05,
+    "rmsThreshold": 0.02,
     "minPauseMs": 200,
-    "minSpeechSeconds": 5,
+    "minSpeechSeconds": 3,
     "labSampleRate": 48000
   },
   "visual": {
