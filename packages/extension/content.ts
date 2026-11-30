@@ -350,9 +350,6 @@ function pageTitle(): string {
   return (el?.innerText ?? document.title.replace(/\s*-\s*YouTube\s*$/, '')).replace(/\s+/g, ' ').trim();
 }
 
-/** Videos already scored this session, so a pause/resume does not re-capture. */
-const analyzed = new Set<string>();
-
 async function analyzeNow(): Promise<void> {
   if (analyzing || !currentVideoId) return;
   if (adPlaying) return;
@@ -361,7 +358,6 @@ async function analyzeNow(): Promise<void> {
   try {
     const video = activeVideo();
     if (!video) return;
-    analyzed.add(analysisId);
     // Videos can be 6 s away from the id we started on; scoring B's features
     // under C's id would show the wrong verdict.
     analysisId = currentVideoId;
@@ -485,7 +481,9 @@ function onPlaying(): void {
   const id = videoIdOf(location.href);
   if (!id) return;
   if (id !== currentVideoId) onNavigate();
-  if (!currentVideoId || analyzed.has(currentVideoId)) return;
+  if (!currentVideoId) return;
+  // Every `playing` event starts a fresh capture: nothing is remembered, so a
+  // pause/resume (or a second visit) re-analyzes rather than replaying a verdict.
   void analyzeNow();
 }
 
