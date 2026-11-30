@@ -12,7 +12,13 @@ export interface FeatureLike {
     pauseVarianceSec?: number;
   };
   visual?: { cutsPerMinute?: number; staticFrameRatio?: number; asiCV?: number };
-  text?: { tokenEntropy?: number; typeTokenRatio?: number; repeatedNgramRatio?: number; gzipRatio?: number };
+  text?: {
+    tokenEntropy?: number;
+    typeTokenRatio?: number;
+    repeatedNgramRatio?: number;
+    gzipRatio?: number;
+    wordsPerMinute?: number;
+  };
 }
 
 export const ATTENTION_CUTS_PER_MINUTE_CAP = 40;
@@ -69,10 +75,15 @@ export function deriveSubScores(f: FeatureLike): SubScores {
   const repetition = clamp01(f.text?.repeatedNgramRatio ?? 0);
   const density = 0.6 * entropy + 0.4 * (1 - repetition) * (0.5 + 0.5 * ttr);
   const textDeficit = f.text ? 1 - density : undefined;
+  // A wall of words is its own deficit: varied vocabulary at 400 wpm still
+  // leaves nothing to attend to, and entropy alone would reward it.
+  const rateExcess =
+    f.text?.wordsPerMinute != null ? clamp01((f.text.wordsPerMinute - 200) / 200) : undefined;
   // A near-static frame stream is a slide deck: nothing to attend to.
   const hsub = blend([
     [textDeficit, 0.7],
     [f.visual?.staticFrameRatio, 0.3],
+    [rateExcess, 0.3],
   ]);
   if (hsub != null) out.Hsub = hsub;
 

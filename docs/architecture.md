@@ -5,8 +5,10 @@ video looks like *synthetic narration over attention-fragmenting, low-substance 
 
 Two things to hold on to while reading:
 
-1. **Nothing leaves the browser.** There is no network client in the extension. No
-   telemetry, no remote scoring, no video IDs sent anywhere.
+1. **Nothing leaves the browser except a request for the video's own captions.**
+   The content script asks `www.youtube.com` for the video's own transcript and caption
+   track — same origin, same video, the same bytes the player would load. No telemetry, no
+   remote scoring, no video ID or feature sent anywhere, ever.
 2. **Every number is an uncalibrated proxy.** `S`, `H`, and the confidence percentage are
    heuristics chosen to be monotone and explainable — not trained, not validated. The
    extension says "likely", never "is".
@@ -16,30 +18,23 @@ Two things to hold on to while reading:
 ## 1. The whole thing in one picture
 
 ```
-                    YouTube page (https://www.youtube.com/*)
-                                │
-                                ▼
- ┌──────────────────────────────────────────────────────────────────┐
- │ content.js  (runs in the page, 534 lines)                        │
- │                                                                  │
- │  observe <video> ──► capture audio (8 s) ──┐                     │
- │      │                 WebAudio Analyser   │                     │
- │      │                 ~~~~~~ 48 kHz       ├──► raw features ──┐ │
- │      └────────────► sample frames (6 fps) ─┘                   │ │
- │                        64×36 ImageData                         │ │
- │                                                                │ │
- │  overlay card (closed Shadow DOM) ◄── verdict ─────────────────┼─┘
- └────────────────────────────────────────────────────────────────┼──┘
-                                                                  │ chrome.runtime.sendMessage
-                                                                  ▼
- ┌──────────────────────────────────────────────────────────────────┐
- │ background.js  (service worker, 86 lines)                        │
- │                                                                  │
- │  deriveSubScores()  →  S, Hatt, Hsub   (scoring/proxies.ts)      │
- │  computeH() / confidence()                                       │
- │  decide()           →  ALLOW | REVIEW | BLOCK                    │
- │  explain()          →  the "Why?" rows                           │
- └──────────────────────────────────────────────────────────────────┘
+  YouTube page (https://www.youtube.com/*)
+            │
+            ▼
+  content.js — observes the page, captures one 8 s window
+            │
+            ├── audio  : AnalyserNode, 48 kHz ────────────┐
+            ├── frames : 64×36 canvas at 6 fps ───────────┼──► raw features
+            └── text   : full caption track + duration ───┘
+            │
+            │  chrome.runtime.sendMessage({ type: 'scoreVideo', features })
+            ▼
+  background.js — scoring, no I/O
+            │
+            │  deriveSubScores() → S, Hatt, Hsub
+            │  computeH() · confidence() · decide() · explain()
+            ▼
+  verdict ──► overlay card (closed Shadow DOM)
 ```
 
 Shared, dependency-free TypeScript does the real work:
@@ -145,7 +140,7 @@ Then, per frame (2048-sample window, 512 hop):
 
 | Feature | Meaning |
 |---|---|
-| `nSpeechSeconds` | frames above `rmsThreshold` × hop / rate |
+| `nSpeechSeconds` | frames above the adaptive speech gate × hop / rate |
 | `voicedRatio` | fraction of frames that are voiced |
 | `syntheticLikelihood` | the `S` input — see §6 |
 | `avgPitch`, `pitchVariance`, `pitchMad`, `pitchDeviation` | YIN pitch contour |
@@ -156,10 +151,21 @@ Then, per frame (2048-sample window, 512 hop):
 | `avgCentroid`, `centroidVariance` | spectral brightness |
 | `speechRatio`, `musicSuspected` | long-window aggregate |
 
+**The speech gate is adaptive.** Frame RMS is computed once up front, then
+
+```
+speechThreshold = min(rmsThreshold, max(rmsFloor, p95(rms) × 0.1))
+               = min(0.02,          max(0.004,     p95 × 0.1))
+```
+
+A fixed −26 dBFS gate sits *above* genuine quiet speech, which is how an audible talking
+segment came back as "No speech detected". Keying the gate to the file's own loud level can
+only ever *add* speech frames — `rmsThreshold` remains a ceiling — so loud content scores
+exactly as before (the golden-fixture parity test covers this).
+
 `missing = nSpeechSeconds < minSpeechSeconds (3)`. Three, not five: an energy VAD counts
 *only* voiced frames, and real narration spends ~45 % of an 8 s window in pauses and music
-beds — a 5 s gate never fits, which is exactly the bug that produced "No speech detected"
-on a talking video.
+beds — a 5 s gate never fits, which is the other half of the same bug.
 
 The capture loop also logs, in the page console:
 
@@ -190,10 +196,38 @@ continues on audio alone.
 | `meanInterFrameDiff` | overall motion |
 | `colorHistogram` | coarse 8-bin summary |
 
-**Text** — the visible title (`h1.ytd-watch-metadata`, `#title h1`) plus live captions,
-joined. If the total is under 200 characters it is treated as absent, because a title
-alone is not a transcript. Features: token entropy, type-token ratio, repeated 3-gram
-ratio, gzip ratio (compression ≈ redundancy), sentence-length variance.
+**Text** — the *whole* video, not the 8 s window. Four sources, best first:
+
+1. **The transcript panel.** `yt-transcript-segment-renderer` / `ytd-transcript-segment-renderer`
+   rows (both names are in the wild; `.segment-text` then `.yt-core-attributed-string`). If
+   the panel is closed
+   we open it (expand the description, click "Show transcript") and read what the page
+   rendered. This is the path that works: the panel has the session the endpoint below
+   demands.
+2. **The transcript endpoint.** `POST /youtubei/v1/get_transcript` with the InnerTube key and
+   the `getTranscriptEndpoint.params` the page itself built. Answers
+   `400 FAILED_PRECONDITION` — "Precondition check failed" — to a replayed request no matter
+   how faithful the params, key and client version are. Kept because it costs one request and
+   may come back.
+3. **The caption track.** `captionTracks[]` from `ytInitialPlayerResponse`, human track
+   preferred over `kind: 'asr'`, fetched with `&fmt=json3`. On real YouTube this answers
+   **200 with an empty body** (proof-of-origin wall).
+4. **On-screen captions** (`.ytp-caption-segment`), then the title alone.
+
+Each step logs why it was skipped, and the chosen source rides along with the features:
+`inputs text 8123ch (panel)`. The panel scrolls lazily on very long videos, so a 2-hour
+transcript is the first few hundred lines, not all of it.
+
+Under 200 characters total is treated as absent: a title is not a transcript. Features:
+token entropy, type-token ratio, repeated 3-gram ratio, gzip ratio (compression ≈
+redundancy), sentence-length variance, and — given `video.duration` — `wordCount` and
+`wordsPerMinute`.
+
+`wordsPerMinute` feeds `Hsub` as its own term (`rateExcess = clamp01((wpm − 200) / 200)`,
+weight 0.3). Without it a 400 wpm read scores *well* on the other text features, because a
+fast read has high entropy and a wide vocabulary: the proxy would reward the thing it is
+supposed to catch. A rate also cannot be measured from an 8 s window, which is why the
+transcript is fetched for the whole video.
 
 ---
 
@@ -373,7 +407,6 @@ while the console said BLOCK.
 
 ```bash
 pnpm --filter slop-filter-extension build     # → packages/extension/dist (Chrome, MV3)
-cd packages/extension && node scripts/build-firefox.mjs   # → dist-firefox (MV3, gecko id)
 ```
 
 `dist/content.js` is bundled as a **self-contained IIFE** (~41 KB) so the content script
@@ -382,7 +415,6 @@ contains ESM syntax, if any manifest-referenced file is missing, or if `content.
 exceeds its **60 KB budget** (currently 41.1 KB of 61.4 KB).
 
 Load: `chrome://extensions` → Developer mode → **Load unpacked** → `packages/extension/dist`.
-Firefox: `about:debugging` → **Load Temporary Add-on** → `dist-firefox/manifest.json`.
 
 Checks that exist and are cheap:
 
@@ -411,7 +443,8 @@ The browser tests serve a local fixture page — they never touch youtube.com.
    story.
 8. Popup → **Analyze this video** re-runs on the current tab without reloading.
 
-Talking points the numbers support: 100 % local (no network client in the bundle),
+Talking points the numbers support: everything is local (the only request is for the
+video's own caption track, same-origin),
 opt-in and consent-gated, verdicts explainable per sub-score, playback never interrupted,
 and the whole classifier is ~870 lines with no ML dependency.
 
@@ -424,9 +457,10 @@ and the whole classifier is ~870 lines with no ML dependency.
 | `S`, `Hatt`, `Hsub` are hand-written heuristics | Hard cuts at 0.6 are arbitrary; nothing is calibrated to labels |
 | No trained model | `packages/scoring/model.json` is an unfitted prior (`nTrain: 0`) |
 | 8-second window | A verdict can change with the slice; a quiet intro reads as "no speech" |
-| Energy VAD | Music counts as speech; a whispered voice may not count at all |
+| Energy VAD | Music and room tone count as speech; a whisper may still not |
 | `staticFrameRatio` 0.3 weight | Fixed-camera human video with no captions can reach `Hsub = 1.0` |
 | No text under 200 chars | Talk-with-title only loses the text modality entirely |
+| A transcript needs captions to exist | No caption track at all falls back to on-screen captions, then to the title alone |
 | Frame sampling on the main thread | 64×36 blits, ~1 ms every 166 ms; acceptable, not free |
 | `[slop-filter] audio peak 0.0000` | Cross-origin/DRM element — audio features are meaningless |
 | Re-analysis on every `playing` | Pause/resume costs another 8 s window and can show a different verdict |

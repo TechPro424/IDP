@@ -82,6 +82,15 @@ export async function mockYouTube(context: BrowserContext): Promise<void> {
   const media = fs.readFileSync(path.resolve(__dirname, 'fixtures/media/tone-cuts.webm'));
   await context.route('https://www.youtube.com/**', async (route) => {
     const url = new URL(route.request().url());
+    if (url.pathname === '/youtubei/v1/get_transcript') {
+      // What the real endpoint returns to a replayed request: the page's session is
+      // the precondition, and an extension cannot mint one.
+      return route.fulfill({
+        status: 400,
+        contentType: 'application/json',
+        body: JSON.stringify({ error: { code: 400, message: 'Precondition check failed.' } }),
+      });
+    }
     if (url.pathname.startsWith('/test-media/')) {
       return route.fulfill({ status: 200, contentType: 'video/webm', body: media });
     }

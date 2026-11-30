@@ -3,6 +3,7 @@
     "frameSize": 2048,
     "hopSize": 512,
     "rmsThreshold": 0.02,
+    "rmsFloor": 0.004,
     "minPauseMs": 200,
     "minSpeechSeconds": 3,
     "labSampleRate": 48000

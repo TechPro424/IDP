@@ -246,7 +246,7 @@ export async function extractAudioFeatures(input: AudioInput): Promise<AudioFeat
   const target = input.targetSampleRate ?? input.sampleRate;
   const data = resampleLinear(input.data, input.sampleRate, target);
   const sampleRate = data === input.data ? input.sampleRate : target;
-  const { frameSize, hopSize, rmsThreshold, minPauseMs, minSpeechSeconds } = config.audio;
+  const { frameSize, hopSize, rmsThreshold, rmsFloor, minPauseMs, minSpeechSeconds } = config.audio;
 
   // Object.create, not the module export itself: meyda keeps bufferSize,
   // sampleRate and the current signal on the instance, and this function now
@@ -259,8 +259,26 @@ export async function extractAudioFeatures(input: AudioInput): Promise<AudioFeat
   const flatness: number[] = [];
   const centroid: number[] = [];
   const pitches: number[] = [];
-  const rmsValues: number[] = [];
   const voicedFlags: boolean[] = [];
+
+  // Pass 1: frame RMS. The gate has to be known before the loop (pitch extraction
+  // depends on it), and it is relative to the file's own level: a fixed -26 dBFS
+  // threshold is above genuine quiet speech, which is how audible talking came
+  // back as "No speech detected". Never stricter than rmsThreshold, so this can
+  // only add speech frames, never remove them.
+  const rmsValues: number[] = [];
+  {
+    const scratch = new Float32Array(frameSize);
+    for (let i = 0; i + frameSize <= data.length; i += hopSize) {
+      scratch.set(data.subarray(i, i + frameSize));
+      rmsValues.push(computeRMS(scratch));
+    }
+  }
+  const speechThreshold = Math.min(
+    rmsThreshold,
+    Math.max(rmsFloor, percentile(rmsValues, 95) * 0.1),
+  );
+  let frameIndex = 0;
 
   // One scratch frame, refilled per hop: slicing would allocate ~5 MB per 6 s
   // analysis (560 frames x 2048 floats) and it all has to be collected again.
@@ -272,9 +290,8 @@ export async function extractAudioFeatures(input: AudioInput): Promise<AudioFeat
       await new Promise((resolve) => setTimeout(resolve, 0));
     }
     frame.set(data.subarray(i, i + frameSize));
-    const rms = computeRMS(frame);
-    rmsValues.push(rms);
-    voicedFlags.push(rms > rmsThreshold);
+    const rms = rmsValues[frameIndex++];
+    voicedFlags.push(rms > speechThreshold);
 
     const feats: any = meydaObj.extract ? meydaObj.extract(['spectralFlatness', 'spectralCentroid'], frame) : {};
     // An exact-zero frame makes meyda divide by zero (flatness exp(-Inf), centroid
@@ -286,7 +303,7 @@ export async function extractAudioFeatures(input: AudioInput): Promise<AudioFeat
     const cent = feats?.spectralCentroid;
     centroid.push(Number.isFinite(cent) ? (cent * sampleRate) / frameSize : 0);
 
-    if (rms > rmsThreshold) {
+    if (rms > speechThreshold) {
       const pitch = computePitch(frame, sampleRate);
       if (!isNaN(pitch)) pitches.push(pitch);
     }

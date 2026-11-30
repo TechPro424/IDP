@@ -5,6 +5,7 @@ import { VisualAnalyzer } from '../features/src/visual.js';
 import { extractTextFeatures } from '../features/src/text.js';
 import type { FeatureResult } from '../features/src/index.js';
 import { videoIdOf } from '../features/src/hash.js';
+import { collectTranscriptSegments, joinTranscript } from '../features/src/transcript.js';
 import { nextPhase, pickActiveVideo, type Phase } from './state.js';
 import { loadSettings, saveSettings, type Settings } from './settings.js';
 import type { VerdictReply } from './background.js';
@@ -344,6 +345,344 @@ function collectCaptions(): string {
     .trim();
 }
 
+interface CaptionTrack {
+  baseUrl?: string;
+  kind?: string;
+  languageCode?: string;
+}
+
+/**
+ * Caption tracks from the page's own `ytInitialPlayerResponse` inline script.
+ * A content script cannot read page JS globals (isolated world), but it can read
+ * the text of the <script> that carries the JSON blob.
+ */
+function captionTracks(): CaptionTrack[] {
+  const script = Array.from(document.scripts)
+    .map((s) => s.textContent ?? '')
+    .find((t) => t.includes('"captionTracks"'));
+  if (!script) return [];
+  const at = script.indexOf('"captionTracks":[');
+  if (at < 0) return [];
+  const start = at + '"captionTracks":'.length;
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = start; i < script.length; i++) {
+    const ch = script[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') inString = true;
+    else if (ch === '[') depth++;
+    else if (ch === ']' && --depth === 0) {
+      try {
+        return JSON.parse(script.slice(start, i + 1)) as CaptionTrack[];
+      } catch {
+        return [];
+      }
+    }
+  }
+  return [];
+}
+
+interface InnertubeInfo {
+  key?: string;
+  clientVersion?: string;
+  visitorData?: string;
+  params?: string;
+}
+
+function decodeEscapes(value: string): string {
+  return value.replace(/\\u([0-9a-fA-F]{4})/g, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)));
+}
+
+/** The params are opaque protobuf, sometimes percent-encoded; both forms are seen. */
+function decodeParams(value: string): string {
+  const unescaped = decodeEscapes(value);
+  try {
+    return unescaped.includes('%') ? decodeURIComponent(unescaped) : unescaped;
+  } catch {
+    return unescaped;
+  }
+}
+
+/**
+ * The InnerTube key, client version and transcript params the page itself built.
+ * Reading them beats constructing them: YouTube changes both, and a content script
+ * cannot read page JS globals (isolated world) but can read the text of the inline
+ * <script> that carries them.
+ */
+function innertubeInfo(): InnertubeInfo {
+  const scripts = Array.from(document.scripts).map((s) => s.textContent ?? '');
+  const blob = scripts.find((t) => t.includes('"INNERTUBE_API_KEY"'));
+  const params = scripts
+    .map((t) => t.match(/"getTranscriptEndpoint":\{[^}]*?"params":"([^"]+)"/)?.[1])
+    .find((v): v is string => Boolean(v));
+  return {
+    key: blob?.match(/"INNERTUBE_API_KEY":"([^"]+)"/)?.[1],
+    clientVersion: blob?.match(/"INNERTUBE_CLIENT_VERSION":"([^"]+)"/)?.[1],
+    visitorData: blob?.match(/"VISITOR_DATA":"([^"]+)"/)?.[1],
+    params: params ? decodeParams(params) : undefined,
+  };
+}
+
+/**
+ * The request the page's own "Show transcript" button makes. The timedtext URL in
+ * the player response now answers 200 with an empty body (proof-of-origin wall), so
+ * replaying this — with the params copied from the page — is what actually yields a
+ * transcript.
+ */
+async function fetchTranscriptViaApi(info: InnertubeInfo): Promise<string> {
+  if (!info.key || !info.params) return '';
+  const res = await fetch(`https://www.youtube.com/youtubei/v1/get_transcript?key=${info.key}`, {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: {
+      'Content-Type': 'application/json',
+      // InnerTube rejects a context whose version headers disagree with the body.
+      'X-Youtube-Client-Name': '1',
+      'X-Youtube-Client-Version': info.clientVersion ?? '2.0',
+    },
+    body: JSON.stringify({
+      context: {
+        client: {
+          clientName: 'WEB',
+          clientVersion: info.clientVersion ?? '2.0',
+          visitorData: info.visitorData,
+        },
+      },
+      params: info.params,
+    }),
+  });
+  if (!res.ok) {
+    // YouTube explains itself in the body; without it a 400 is undebuggable.
+    const detail = await res.text().catch(() => '');
+    console.warn(
+      `[slop-filter] transcript endpoint ${res.status}${detail ? `: ${detail.slice(0, 300)}` : ''};` +
+        ` trying the caption track (params ${info.params.length}b, key ${Boolean(info.key)},` +
+        ` visitor ${Boolean(info.visitorData)}, client ${info.clientVersion ?? 'fallback'})`,
+    );
+    return '';
+  }
+  const raw = await res.text();
+  if (!raw) return '';
+  return joinTranscript(collectTranscriptSegments(JSON.parse(raw)));
+}
+
+/** Both the current (`yt-…`) and older (`ytd-…`) transcript row elements exist. */
+function transcriptSegments(): Element[] {
+  return Array.from(
+    document.querySelectorAll('ytd-transcript-segment-renderer, yt-transcript-segment-renderer'),
+  );
+}
+
+function segmentText(el: Element): string {
+  const text =
+    el.querySelector('.segment-text')?.textContent ??
+    el.querySelector('.yt-core-attributed-string')?.textContent ??
+    el.textContent ??
+    '';
+  // The row carries its own timestamp ("0:12 and then we go").
+  return text.replace(/^\s*\d+:\d+(?::\d+)?\s*/, '').trim();
+}
+
+/** The panel container, whatever this build calls it — the open one, not a hidden stub. */
+function transcriptPanel(): Element | null {
+  const panels = Array.from(
+    document.querySelectorAll('[target-id*="transcript" i], [id*="transcript" i]'),
+  );
+  const open = panels.find(
+    (el) =>
+      el.getAttribute('visibility') !== 'ENGAGEMENT_PANEL_VISIBILITY_HIDDEN' &&
+      (el as HTMLElement).offsetParent !== null,
+  );
+  return open ?? panels[0] ?? null;
+}
+
+/**
+ * Every element under `root`, descending into shadow roots. YouTube's own custom
+ * elements are encapsulated, so a plain querySelectorAll can miss the panel body.
+ */
+function* deepElements(root: ParentNode): Generator<Element> {
+  for (const el of root.querySelectorAll('*')) {
+    yield el;
+    if (el.shadowRoot) yield* deepElements(el.shadowRoot);
+    if (el.tagName === 'IFRAME') {
+      // The modern transcript view can be its own same-origin document.
+      try {
+        const inner = (el as HTMLIFrameElement).contentDocument;
+        if (inner?.documentElement) yield* deepElements(inner);
+      } catch {
+        // cross-origin frame: nothing to read from here
+      }
+    }
+  }
+}
+
+/**
+ * Timestamped rows. Element names, container nesting and shadow boundaries all
+ * change between YouTube builds; the "12:34 some words" shape does not.
+ */
+function timestampedRows(root: ParentNode): Element[] {
+  const stamp = /^\s*\d{1,2}:\d{2}(?::\d{2})?/;
+  const hits = Array.from(deepElements(root)).filter((el) => {
+    if (el.closest('#movie_player')) return false;
+    const text = el.textContent ?? '';
+    // "0:12 words", but also "0:12words" when the stamp and the text are sibling
+    // elements with no whitespace between them.
+    if (!stamp.test(text) || text.replace(stamp, '').trim().length === 0) return false;
+    // Only rendered rows. A previous video's panel can still be in the DOM after
+    // an SPA navigation, and reading that would score the wrong video.
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  });
+  // Keep the innermost matches only, so a wrapper that contains every row is not
+  // counted as a row itself.
+  return hits.filter((el) => !hits.some((other) => other !== el && el.contains(other)));
+}
+
+/** Text of the transcript panel as the page rendered it, if it is open. */
+function transcriptPanelText(): string {
+  const named = transcriptSegments();
+  if (named.length) return joinTranscript(named.map(segmentText));
+
+  const panel = transcriptPanel();
+  const inPanel = panel ? timestampedRows(panel) : [];
+  if (inPanel.length >= 3) return joinTranscript(inPanel.map(segmentText));
+
+  // Some builds render the rows in a sibling of the element we matched, so scan
+  // the document before giving up.
+  const anywhere = timestampedRows(document);
+  if (anywhere.length >= 3) return joinTranscript(anywhere.map(segmentText));
+
+  return '';
+}
+
+/**
+ * Open the page's own transcript panel and read it. The endpoint that feeds this
+ * panel answers our replay with FAILED_PRECONDITION — it wants a session the page
+ * has and an extension cannot mint — so the rendered panel is the way in. Same
+ * bytes the panel received, no request of ours.
+ */
+async function openTranscriptPanel(): Promise<string> {
+  const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+  const finder = () =>
+    Array.from(document.querySelectorAll<HTMLElement>('button, tp-yt-paper-button, ytd-button-renderer')).find((el) =>
+      /show transcript|^transcript$/i.test((el.innerText ?? '').trim()),
+    );
+
+  let opener = finder();
+  if (!opener) {
+    // The description is collapsed by default; the button only exists once it expands.
+    document
+      .querySelector<HTMLElement>('#expand, tp-yt-paper-button#expand, ytd-text-inline-expander #expand')
+      ?.click();
+    await sleep(400);
+    opener = finder();
+  }
+  opener?.click();
+
+  let text = '';
+  for (let i = 0; i < 25 && !text; i++) {
+    await sleep(120);
+    text = transcriptPanelText();
+  }
+
+  // Long transcripts are virtualised: only the rows in view are in the DOM. Scroll
+  // to the bottom a bounded number of times and keep whatever loads.
+  if (text && text.length < MIN_TEXT_CHARS) {
+    const panel = transcriptPanel() ?? document.body;
+    const scroller =
+      (panel.querySelector('#segments-container')?.parentElement as HTMLElement | null) ??
+      (panel as HTMLElement);
+    for (let i = 0; i < 10 && text.length < MIN_TEXT_CHARS; i++) {
+      const before = text.length;
+      scroller.scrollTop = scroller.scrollHeight;
+      await sleep(250);
+      text = transcriptPanelText();
+      if (text.length === before) break;
+    }
+  }
+
+  console.info(
+    `[slop-filter] transcript panel: ${timestampedRows(document).length} rows, ${text.length} chars`,
+  );
+  if (!text) {
+    const panel = transcriptPanel();
+    // On failure, dump enough of the DOM to say why: node count, how many
+    // timestamped rows exist anywhere, and the head of the panel's markup.
+    const rows = timestampedRows(document).length;
+    console.warn(
+      panel
+        ? `[slop-filter] transcript panel <${panel.tagName.toLowerCase()}> ` +
+            `(${panel.querySelectorAll('*').length} nodes, ${rows} timestamped rows on the page);` +
+            ` head: ${panel.outerHTML.replace(/\s+/g, ' ').slice(0, 300)}`
+        : '[slop-filter] no transcript panel in the DOM after clicking; falling back',
+    );
+  }
+  return text;
+}
+
+/**
+ * Full spoken text of the video. Same-origin requests to YouTube only, on the page
+ * the user is already watching; nothing is sent anywhere else.
+ */
+async function fetchTranscript(): Promise<{
+  text: string;
+  source: 'panel' | 'api' | 'track' | 'captions' | 'none';
+}> {
+  // Already open (or opened by a previous analysis): free, no request, no click.
+  const open = transcriptPanelText();
+  if (open.length >= MIN_TEXT_CHARS) return { text: open, source: 'panel' };
+
+  try {
+    const viaApi = await fetchTranscriptViaApi(innertubeInfo());
+    if (viaApi.length >= MIN_TEXT_CHARS) return { text: viaApi, source: 'api' };
+    if (viaApi) console.warn(`[slop-filter] transcript endpoint returned ${viaApi.length} chars`);
+  } catch (err) {
+    console.warn('[slop-filter] transcript endpoint failed; trying the caption track', err);
+  }
+
+  const fromPanel = await openTranscriptPanel();
+  if (fromPanel.length >= MIN_TEXT_CHARS) return { text: fromPanel, source: 'panel' };
+  // Keep the best short text rather than discarding it: a partial transcript still
+  // beats the two on-screen caption lines it would otherwise fall back to.
+  let best: { text: string; source: 'panel' | 'api' | 'track' | 'captions' | 'none' } =
+    fromPanel.length > 0 ? { text: fromPanel, source: 'panel' } : { text: '', source: 'none' };
+
+  const tracks = captionTracks();
+  // Prefer a human-written track; `kind: 'asr'` is auto-generated.
+  const track = tracks.find((t) => t.baseUrl && t.kind !== 'asr') ?? tracks.find((t) => t.baseUrl);
+  const baseUrl = track?.baseUrl?.replace(/([?&])fmt=[^&]*/g, '$1').replace(/[?&]$/, '');
+  if (baseUrl) {
+    try {
+      const url = `${baseUrl}${baseUrl.includes('?') ? '&' : '?'}fmt=json3`;
+      const res = await fetch(url, { credentials: 'same-origin' });
+      // A 200 with an empty body is the failure actually seen in the wild, and it
+      // used to surface as a bare "Unexpected end of JSON input".
+      const raw = res.ok ? await res.text() : '';
+      if (!raw) {
+        console.warn(`[slop-filter] caption track empty (${res.status}); using on-screen captions`);
+      } else {
+        const data = JSON.parse(raw) as { events?: { segs?: { utf8?: string }[] }[] };
+        const text = joinTranscript((data.events ?? []).flatMap((e) => (e.segs ?? []).map((seg) => seg.utf8 ?? '')));
+        if (text.length >= MIN_TEXT_CHARS) return { text, source: 'track' };
+        if (text.length > best.text.length) best = { text, source: 'track' };
+        console.warn(`[slop-filter] caption track returned ${text.length} chars; using on-screen captions`);
+      }
+    } catch (err) {
+      console.warn('[slop-filter] caption track failed; using on-screen captions', err);
+    }
+  }
+
+  const onScreen = collectCaptions();
+  if (onScreen.length > best.text.length) best = { text: onScreen, source: 'captions' };
+  return best;
+}
+
 /** Visible title (plan §7.1: text features read the DOM title *and* captions). */
 function pageTitle(): string {
   const el = document.querySelector('h1.ytd-watch-metadata, #title h1, h1.title') as HTMLElement | null;
@@ -362,8 +701,16 @@ async function analyzeNow(): Promise<void> {
     // under C's id would show the wrong verdict.
     analysisId = currentVideoId;
     apply('scoring-start');
-    const captionText = [pageTitle(), collectCaptions()].filter(Boolean).join('\n');    // Audio and frames are independent 6 s windows; run them concurrently.
-    const [audio, frames] = await Promise.all([captureAudio(video), sampleFrames(video)]);
+    // Audio, frames and the transcript are independent; run them concurrently.
+    const [audio, frames, transcript] = await Promise.all([
+      captureAudio(video),
+      sampleFrames(video),
+      fetchTranscript(),
+    ]);
+    const captionText = [pageTitle(), transcript.text].filter(Boolean).join('\n');
+    // Duration, not the 8 s window: a rate of speech only means something over
+    // the whole video.
+    const duration = Number.isFinite(video.duration) ? video.duration : undefined;
 
     let features: FeatureResult = {};
     if (audio.ok) {
@@ -385,7 +732,7 @@ async function analyzeNow(): Promise<void> {
       features.visual = analyzer.getResult();
     }
     if (captionText.length >= MIN_TEXT_CHARS) {
-      features.text = await extractTextFeatures(captionText);
+      features.text = await extractTextFeatures(captionText, duration);
     }
 
     if (analysisId !== currentVideoId) return;
@@ -393,7 +740,9 @@ async function analyzeNow(): Promise<void> {
     // Why a proxy fired: Hsub=1 with no text means the static-frame term alone
     // carried it, which is what a fixed-camera human video looks like too.
     console.info(
-      `[slop-filter] inputs text ${captionText.length}ch` +
+      `[slop-filter] inputs text ${captionText.length}ch (${transcript.source})` +
+        ` · words ${features.text?.wordCount ?? 'n/a'} ${(features.text?.wordsPerMinute ?? NaN).toFixed(0)}/min` +
+        ` · dur ${duration?.toFixed(0) ?? 'n/a'}s` +
         ` · static ${(features.visual?.staticFrameRatio ?? NaN).toFixed(2)}` +
         ` · cuts ${(features.visual?.cutsPerMinute ?? NaN).toFixed(1)}/min` +
         ` · entropy ${(features.text?.tokenEntropy ?? NaN).toFixed(2)}`,

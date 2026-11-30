@@ -243,11 +243,7 @@ GET /v1/bucket/{prefix}        (prefix = P lowercase hex chars)
 ## 8. Threat model (summary; full version in `docs/threat-model.md`)
 | Threat | Mitigation in v1 |
 |---|---|
-| Viewing-history leakage via lookup | Bloom pre-filter (most videos never queried), short prefix, padded buckets, no identifiers, no app logs; quantify residual risk |
-| Query-sequence profiling by IP | Documented residual risk; relay (e.g. Oblivious HTTP) listed as future work |
-| Poisoning/Sybil | Not applicable in v1 because no uploads; revisit before adding any contribution path |
-| Malicious bucket data causing wrongful overlays | Soft UI, signed verdict-set manifests (optional), client confirms Bloom hit before acting |
-| Creator reputational harm | Advisory wording, no public blocklists, dispute channel documented |
+| Poisoning/Sybil | Not applicable in v1; revisit before adding any contribution path |
 | Evasion by producers | Adversarial robustness tests (§9.5) and honest limitation statement |
 | Extension compromise | Minimal permissions, no remote code, dependency audit, reproducible builds |
 

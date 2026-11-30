@@ -14,6 +14,7 @@ export type { TextFeatures } from './text.js';
 export { extractAudioFeatures } from './audio.js';
 export type { AudioInput, AudioFeatures } from './audio.js';
 export * from './hash.js';
+export { collectTranscriptSegments, joinTranscript } from './transcript.js';
 
 export interface FeatureResult {
   audio?: AudioFeatures;

@@ -116,6 +116,84 @@ test.describe('content script in a plain page', () => {
     expect(audio.missing).toBe(false);
   });
 
+  test('reads the whole transcript, not just the on-screen captions', async ({ page, context }) => {
+    await mockYouTube(context);
+    await loadContentScript(page);
+
+    const host = page.locator('#slop-filter-overlay');
+    await expect(host).toHaveAttribute('data-kind', 'advisory', { timeout: 45000 });
+
+    const text = await page.evaluate(
+      () => (window as any).__sent.find((m: any) => m.type === 'scoreVideo')?.features?.text,
+    );
+    // The fixture's on-screen captions are ~50 words; its transcript is ~250.
+    expect(text, 'text features missing').toBeTruthy();
+    expect(text.wordCount).toBeGreaterThan(150);
+    // Only a transcript plus video.duration can produce a rate.
+    expect(text.wordsPerMinute).toBeGreaterThan(0);
+    expect(Number.isFinite(text.typeTokenRatio)).toBe(true);
+  });
+
+  test('reads a transcript panel whose elements were renamed', async ({ page, context }) => {
+    await mockYouTube(context);
+    await loadContentScript(page, {}, `${WATCH}&generic=1`);
+
+    await expect(page.locator('#slop-filter-overlay')).toHaveAttribute('data-kind', 'advisory', {
+      timeout: 45000,
+    });
+
+    const text = await page.evaluate(
+      () => (window as any).__sent.find((m: any) => m.type === 'scoreVideo')?.features?.text,
+    );
+    expect(text, 'text features missing').toBeTruthy();
+    expect(text.wordCount).toBeGreaterThan(150);
+  });
+
+  test('finds transcript rows that live outside the panel wrapper', async ({ page, context }) => {
+    await mockYouTube(context);
+    await loadContentScript(page, {}, `${WATCH}&stray=1`);
+
+    await expect(page.locator('#slop-filter-overlay')).toHaveAttribute('data-kind', 'advisory', {
+      timeout: 45000,
+    });
+
+    const text = await page.evaluate(
+      () => (window as any).__sent.find((m: any) => m.type === 'scoreVideo')?.features?.text,
+    );
+    expect(text?.wordCount).toBeGreaterThan(150);
+  });
+
+  test('reads rows whose timestamp is a separate element', async ({ page, context }) => {
+    await mockYouTube(context);
+    await loadContentScript(page, {}, `${WATCH}&split=1`);
+
+    await expect(page.locator('#slop-filter-overlay')).toHaveAttribute('data-kind', 'advisory', {
+      timeout: 45000,
+    });
+
+    const text = await page.evaluate(
+      () => (window as any).__sent.find((m: any) => m.type === 'scoreVideo')?.features?.text,
+    );
+    expect(text?.wordCount).toBeGreaterThan(150);
+  });
+
+  test('ignores a previous video\'s transcript left in the DOM', async ({ page, context }) => {
+    await mockYouTube(context);
+    await loadContentScript(page, {}, `${WATCH}&stale=1`);
+
+    await expect(page.locator('#slop-filter-overlay')).toHaveAttribute('data-kind', 'advisory', {
+      timeout: 45000,
+    });
+
+    // The hidden panel holds ~600 words; the real transcript ~180. Reading the
+    // stale one would blow past that.
+    const text = await page.evaluate(
+      () => (window as any).__sent.find((m: any) => m.type === 'scoreVideo')?.features?.text,
+    );
+    expect(text?.wordCount).toBeGreaterThan(150);
+    expect(text?.wordCount).toBeLessThan(400);
+  });
+
   test('an ALLOW verdict leaves no overlay', async ({ page, context }) => {
     await mockYouTube(context);
     await loadContentScript(page, { verdict: 'ALLOW' });

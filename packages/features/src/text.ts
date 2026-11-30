@@ -8,6 +8,9 @@ export interface TextFeatures {
   repeatedNgramRatio?: number;
   gzipRatio?: number;
   sentenceLengthVariance?: number;
+  /** Present only when a duration was supplied: the transcript's words/min. */
+  wordCount?: number;
+  wordsPerMinute?: number;
 }
 
 function tokenize(text: string): string[] {
@@ -31,8 +34,17 @@ async function gzipRatio(text: string): Promise<number> {
   }
 }
 
-export async function extractTextFeatures(text: string): Promise<TextFeatures> {
-  const tokens = tokenize(text);
+// ponytail: every shape metric here drifts with length -- TTR falls as text grows and
+// gzip compresses better -- so a 20 min video would read "less substantive" than a 1 min
+// Short for the same prose. Ratios therefore come from a fixed-size sample; only the rate
+// (words/min against video.duration) uses the whole transcript.
+const SHAPE_SAMPLE_CHARS = 4000;
+
+export async function extractTextFeatures(text: string, durationSeconds?: number): Promise<TextFeatures> {
+  const all = tokenize(text);
+  if (all.length === 0) return {};
+  const sampleText = text.slice(0, SHAPE_SAMPLE_CHARS);
+  const tokens = tokenize(sampleText);
   if (tokens.length === 0) return {};
   const totalTokens = tokens.length;
   const typeTokenRatio = new Set(tokens).size / totalTokens;
@@ -55,16 +67,24 @@ export async function extractTextFeatures(text: string): Promise<TextFeatures> {
   const repeated = Array.from(ngramFreq.values()).filter((c) => c > 1).length;
   const repeatedNgramRatio = ngrams.length > 0 ? repeated / ngrams.length : 0;
 
-  const sentences = text
+  const sentences = sampleText
     .split(/[.!?]+/)
     .map((s) => tokenize(s).length)
     .filter((n) => n > 0);
+
+  // Duration turns a transcript into a rate. 400 wpm is a wall of words no
+  // human sustains, and a rate cannot be read off an 8 s window.
+  const wordsPerMinute =
+    durationSeconds != null && Number.isFinite(durationSeconds) && durationSeconds > 0
+      ? all.length / (durationSeconds / 60)
+      : undefined;
 
   return {
     tokenEntropy: entropy,
     typeTokenRatio,
     repeatedNgramRatio,
-    gzipRatio: await gzipRatio(text),
+    gzipRatio: await gzipRatio(sampleText),
     sentenceLengthVariance: variance(sentences),
+    ...(wordsPerMinute !== undefined ? { wordCount: all.length, wordsPerMinute } : {}),
   };
 }

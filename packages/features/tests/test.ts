@@ -42,6 +42,20 @@ function tone(freq: number, seconds: number, sampleRate: number, amplitude = 0.5
   if (lfPitch === undefined || Math.abs(lfPitch - 200) > 50) throw new Error(`Low freq pitch off: ${lfPitch}`);
   console.log('Low-frequency tone test passed.');
 
+  // Quiet but audible speech must not read as silence. A fixed -26 dBFS gate
+  // (0.02 RMS) sat above this signal, which is how a real talking segment came
+  // back as "No speech detected" and could never reach BLOCK.
+  const quiet = new Float32Array(sampleRate * 8);
+  for (let i = 0; i < quiet.length; i++) {
+    const t = i / sampleRate;
+    quiet[i] = (Math.sin(2 * Math.PI * 150 * t) * 0.6 + Math.sin(2 * Math.PI * 220 * t) * 0.4) * 0.02;
+  }
+  const q = await extractFeatures({ data: quiet, sampleRate });
+  if (q.audio?.missing !== false) {
+    throw new Error(`quiet speech counted as missing: ${q.audio?.nSpeechSeconds}s`);
+  }
+  console.log(`Quiet-speech test passed (${(q.audio.nSpeechSeconds ?? 0).toFixed(2)}s voiced).`);
+
   // Noise → no stable pitch. Seeded: Math.random() made this assertion flaky,
   // because YIN threshold 0.1 occasionally dips under it on a random sample.
   let seed = 1;

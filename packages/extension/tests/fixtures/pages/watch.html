@@ -4,6 +4,14 @@
     <meta charset="utf-8" />
     <title>Mock YouTube watch page</title>
     <script>
+      // The blobs the content script reads out of the page text: the InnerTube key,
+      // the transcript params the page's own "Show transcript" button uses, and the
+      // caption-track list from the player response (used as the second fallback).
+      const YT_INNERTUBE = {"INNERTUBE_API_KEY":"FIXTURE_KEY","INNERTUBE_CLIENT_VERSION":"2.20240101.00.00"};
+      const YT_DATA = {"engagementPanels":[{"continuationItemRenderer":{"continuationEndpoint":{"getTranscriptEndpoint":{"params":"Q0dOdGVzdA=="}}}}]};
+      const YT_PLAYER = {"captions":{"playerCaptionsTracklistRenderer":{"captionTracks":[{"baseUrl":"https://www.youtube.com/api/timedtext?v=test&lang=en","kind":"asr","languageCode":"en"}]}}};
+    </script>
+    <script>
       // The page is the fixture; the query string decides which variant we get.
       const q = new URLSearchParams(location.search);
       window.addEventListener('DOMContentLoaded', () => {
@@ -32,6 +40,91 @@
         <span class="ytp-caption-segment">and then we go and then we go and then we go</span>
       </div>
     </div>
+    <script>
+      // The transcript panel, in the shapes the content script reads: a "Show
+      // transcript" button and ytd-transcript-segment-renderer rows that only exist
+      // once the panel is opened. ~250 words, well above the ~50 in the on-screen
+      // captions above, so a test can tell which source was used.
+      const TRANSCRIPT_LINES = [
+        'and then we go and then we go and then we go',
+        'so the thing is the thing is the thing is the thing',
+        'okay so right so right so right so right so right',
+        'here is the part where I repeat the same thing again',
+        'and that is the whole idea and that is the whole idea',
+        'nobody needs this many words to say one small thing',
+        'but the video keeps going and the voice keeps going',
+        'so stay with me while I say the same thing once more',
+        'and then we go and then we go and then we go again',
+        'the point the point the point the point the point',
+        'this is the content this is the content this is it',
+        'and so on and so on and so on and so on and so on',
+        'here we are again with another line of nothing much',
+        'the same sentence the same sentence the same idea',
+        'we keep talking we keep talking we keep talking now',
+        'and eventually the video ends and the talking stops',
+        'but not before one more round of the same old thing',
+        'so here it is again so here it is again so here it',
+        'and then we go and then we go and then we go one more',
+        'thank you for watching and please keep on watching',
+      ];
+      document.addEventListener('DOMContentLoaded', () => {
+        const button = document.createElement('button');
+        button.textContent = 'Show transcript';
+        button.addEventListener('click', () => {
+          if (document.querySelector('[target-id*="transcript" i], ytd-transcript-renderer')) return;
+          // ?generic = a build that renamed its elements: no yt*-renderer rows at
+          // all, just timestamped leaves inside an engagement panel.
+          const generic = q.has('generic');
+          const stray = q.has('stray');
+          const panel = document.createElement(generic ? 'div' : 'ytd-transcript-renderer');
+          if (generic) panel.setAttribute('target-id', 'engagement-panel-searchable-transcript');
+          for (const line of TRANSCRIPT_LINES) {
+            const stamp = `0:${String(panel.children.length).padStart(2, '0')}`;
+            if (q.has('split')) {
+              // Stamp and text are sibling elements: textContent is "0:12words".
+              const row = document.createElement('div');
+              const t = document.createElement('span');
+              t.textContent = stamp;
+              const b = document.createElement('span');
+              b.textContent = line;
+              row.append(t, b);
+              document.body.appendChild(row);
+              continue;
+            }
+            if (generic || stray) {
+              const row = document.createElement('span');
+              row.textContent = `${stamp} ${line}`;
+              if (stray) document.body.appendChild(row); // rows outside any panel
+              else panel.appendChild(row);
+              continue;
+            }
+            const segment = document.createElement(panel.children.length % 2 ? 'yt-transcript-segment-renderer' : 'ytd-transcript-segment-renderer');
+            const text = document.createElement('div');
+            text.className = 'segment-text';
+            text.textContent = `${stamp} ${line}`;
+            segment.appendChild(text);
+            panel.appendChild(segment);
+          }
+          document.body.appendChild(panel);
+        });
+        document.body.appendChild(button);
+      });
+    </script>
+    <script>
+      // ?stale: a previous video's transcript left in the DOM, hidden. It must not
+      // be read, or video B gets scored with video A's words.
+      if (new URLSearchParams(location.search).has('stale')) {
+        const stale = document.createElement('div');
+        stale.style.display = 'none';
+        const filler = 'stale words from the previous video that are no longer on screen ';
+        for (let i = 0; i < 20; i++) {
+          const row = document.createElement('span');
+          row.textContent = `0:${String(i).padStart(2, '0')} ${filler.repeat(3)}`;
+          stale.appendChild(row);
+        }
+        document.body.appendChild(stale);
+      }
+    </script>
     <script>
       const params = new URLSearchParams(location.search);
       if (params.has('novideo')) document.querySelector('video')?.remove();
